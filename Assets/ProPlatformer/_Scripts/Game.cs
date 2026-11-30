@@ -1,4 +1,4 @@
-﻿
+
 using DG.Tweening;
 using Myd.Common;
 using Myd.Platform.Core;
@@ -17,7 +17,7 @@ namespace Myd.Platform
         Pause,  //游戏暂停
         Fail,   //游戏失败
     }
-    public class Game : MonoBehaviour, IGameContext
+    public partial class Game : MonoBehaviour, IGameContext
     {
         public static Game Instance;
 
@@ -39,13 +39,18 @@ namespace Myd.Platform
         private Vector2 originalStart;
         private bool bossDefeated;
         private bool inBossBattle;
+        private static readonly Vector2 CheckpointPosition = new Vector2(42.5f, 24.16f);
+        private const float BossEntranceX = 47.3f;
+        private bool checkpointActivated;
+        private Texture2D checkpointTexture;
+        private Sprite checkpointSprite;
+        private SpriteRenderer checkpointRenderer;
 
         private const int MaxHealth = 3;
         private const float HitInvulnerabilityTime = 1f;
         private int currentHealth;
         private float hitInvulnerabilityTimer;
         private Texture2D heartTexture;
-        private GUIStyle restartMessageStyle;
         private const float ComboWindow = 0.45f;
         private const float ComboRecovery = 0.35f;
         private const float GroundHeavyAdvance = 0.55f;
@@ -58,7 +63,7 @@ namespace Myd.Platform
         private float swingDuration;
         private float heavyAdvanceDistance;
         private bool swingHitApplied;
-        private bool swingQueued;
+        private int bufferedSwings;
         private bool swingClashed;
         private int selectedWeapon = 1;
         private float knifeSwingTimer;
@@ -74,11 +79,19 @@ namespace Myd.Platform
         {
             Instance = this;
             originalScene = SceneManager.GetActiveScene();
+            lesson = System.Array.IndexOf(LessonScenes, originalScene.name);
+            if (originalScene.name == "Main") lesson = 0;
+            guardianArena = originalScene.name == GuardianArenaScene;
+            if (guardianArena) lesson = 3;
+            forestMode = lesson >= 0;
+            if (!forestMode) return;
+            CreateForest();
 
             gameState = EGameState.Load;
             currentHealth = MaxHealth;
-            heartTexture = CreateHeartTexture();
+
             LoadWeaponSprites();
+            LoadForestSfx();
 
             player = new Player(this);
 
@@ -94,20 +107,46 @@ namespace Myd.Platform
 
         }
 
-        IEnumerator Start()
+#if UNITY_EDITOR
+        private void OnEnable()
         {
-            yield return null;
+            // A Play Mode script reload keeps the generated scene objects but drops the managed player.
+            if (Application.isPlaying && forestRoot != null && player == null && Instance != this)
+            {
+                gameState = EGameState.Load;
+                enabled = false;
+                skipIntroOnNextLoad = true;
+                SceneManager.LoadSceneAsync(gameObject.scene.name == GuardianArenaScene ? GuardianArenaScene : LessonScenes[Mathf.Min(respawnRoom, LessonScenes.Length - 1)]);
+            }
+        }
+#endif
+
+        void Start()
+        {
+            if (!forestMode)
+            {
+                SceneManager.LoadScene("ForestDemo");
+                return;
+            }
 
             enemies = FindObjectsOfType<EnemyBlock>();
             //加载玩家
+            if (guardianArena) player.SetOneWayPlatforms(Array.ConvertAll(arenaLeaves, leaf => leaf.ground));
+            else player.SetOneWayPlatforms(upperBoughs.ToArray());
             player.Reload(level.Bounds, level.StartPosition);
-            this.gameState = EGameState.Play;
-            yield return null;
+            SetGameplayCamera();
+            if (guardianArena) StartGuardianArena();
+            else StartForestEntry();
         }
 
         public void Update()
         {
             float deltaTime = Time.unscaledDeltaTime;
+            if (UpdateForestEntry(deltaTime) || UpdatePauseMenu() || TickGuardianSceneFade(deltaTime)) return;
+            if (gameState != EGameState.Play) SetClimbSound(false);
+            hurtAnimationRemaining = Mathf.Max(0f, hurtAnimationRemaining - deltaTime);
+            if (forestMode && gameState == EGameState.Fail && PlayingHurtPose)
+                UpdateForestCharacterAnimation(deltaTime);
             if (hitInvulnerabilityTimer > 0f)
             {
                 hitInvulnerabilityTimer = Mathf.Max(hitInvulnerabilityTimer - deltaTime, 0f);
@@ -118,8 +157,22 @@ namespace Myd.Platform
                 if (this.gameState == EGameState.Play)
                 {
                     GameInput.Update(deltaTime);
+                    player.SetVineReach(TeachingVineInReach(), TeachingVineLimits);
+                    Vector2 springVelocity = guardianArena ? Vector2.zero : SpringJumpVelocity();
                     player.Update(deltaTime, enemies, inBossBattle ? arenaBoss : null);
-                    if (!inBossBattle && !bossDefeated && player.Position.x < level.StartPosition.x - 7f)
+                    if (springVelocity.y > 0f)
+                    {
+                        player.ForestSpringJump(springVelocity);
+                        PlayForestSfx(mushroomJumpClip, .8f);
+                    }
+                    SetClimbSound(player.MovingOnClimbSurface);
+                    if (forestMode && UpdateForest(deltaTime)) return;
+                    if (!inBossBattle)
+                    {
+                        if (!forestMode) UpdateCheckpoint();
+                    }
+                    if (!forestMode && !inBossBattle && !bossDefeated && checkpointActivated &&
+                        player.Position.x >= BossEntranceX && player.Position.y > 23.5f)
                     {
                         EnterBossBattle();
                         return;
@@ -130,9 +183,15 @@ namespace Myd.Platform
                     {
                         if (!inBossBattle && enemy != null && enemy.isActiveAndEnabled)
                         {
+                            if (enemy == forestBoss)
+                            {
+                                TickTreeGuardian(deltaTime);
+                                if (!forestBoss.IsAlive) enemy.Tick(deltaTime, player.Position, player.OnGround);
+                                continue;
+                            }
                             bool enemyHit = enemy.Tick(deltaTime, player.Position, player.OnGround);
                             bool clashed = ResolveClashes();
-                            if (enemyHit && !clashed && hitInvulnerabilityTimer <= 0f)
+                            if (enemyHit && !clashed && hitInvulnerabilityTimer <= 0f && !BlocksForestHit(enemy))
                             {
                                 TakeDamage();
                             }
@@ -163,17 +222,105 @@ namespace Myd.Platform
                         TakeDamage();
                     }
 
+                    if (forestMode) UpdateForestCharacterAnimation(deltaTime);
                     player.SetDamageFlash(this.gameState == EGameState.Play && hitInvulnerabilityTimer > 0f &&
+                        !PlayingHurtPose &&
                         Mathf.FloorToInt(hitInvulnerabilityTimer * 10f) % 2 == 0);
 
                     //更新摄像机
-                    gameCamera.SetCameraPosition(player.GetCameraPosition());
+                    SetGameplayCamera(deltaTime);
                 }
+            }
+        }
+
+        private void SetGameplayCamera(float deltaTime = 0f)
+        {
+            Vector2 position = player.GetCameraPosition();
+            if (forestMode)
+            {
+                float targetBlend = guardianRoomLocked ? 1f : 0f;
+                guardianCameraBlend = Mathf.MoveTowards(guardianCameraBlend, targetBlend, deltaTime / .48f);
+                float framing = Mathf.SmoothStep(0f, 1f, guardianCameraBlend);
+                var roomCenter = new Vector2((guardianLeft + guardianRight) * .5f, guardianFloor + GuardianRoomHeight * .43f);
+                float roomWidth = guardianRight - guardianLeft + 3f;
+                float roomSize = Mathf.Max(5.1f, roomWidth * .5f / Mathf.Max(.1f, gameCamera.ViewAspect));
+                position = Vector2.Lerp(position, roomCenter, framing);
+                float followSize = guardianArena ? gameCamera.FollowSize : gameCamera.FollowSize / 1.15f;
+                if (!guardianArena)
+                {
+                    const float lookUp = 1.25f;
+                    const float floorMargin = .25f;
+                    position.y = Mathf.Max(position.y + lookUp, followSize * .52f, followSize - CanopyFloorDepth + floorMargin);
+                }
+                gameCamera.SetViewSize(Mathf.Lerp(followSize, roomSize, framing));
+                MoveForestDistance(position);
+                position = new Vector2(Mathf.Round(position.x * ForestPixelsPerUnit),
+                    Mathf.Round(position.y * ForestPixelsPerUnit)) / ForestPixelsPerUnit;
+            }
+            gameCamera.SetCameraPosition(position);
+        }
+
+        private void CreateCheckpoint()
+        {
+            const int width = 16;
+            const int height = 24;
+            checkpointTexture = new Texture2D(width, height, TextureFormat.RGBA32, false);
+            checkpointTexture.name = "Checkpoint";
+            checkpointTexture.filterMode = FilterMode.Point;
+            Color32[] pixels = new Color32[width * height];
+            Color32 stone = new Color32(95, 91, 113, 255);
+            Color32 outline = new Color32(45, 38, 55, 255);
+            Color32 flame = new Color32(255, 197, 80, 255);
+            for (int y = 1; y <= 6; y++)
+            {
+                for (int x = 2; x <= 13; x++)
+                {
+                    pixels[y * width + x] = (x == 2 || x == 13 || y == 1 || y == 6) ? outline : stone;
+                }
+            }
+            for (int y = 7; y <= 18; y++)
+            {
+                pixels[y * width + 6] = stone;
+                pixels[y * width + 7] = stone;
+                pixels[y * width + 8] = stone;
+                pixels[y * width + 9] = stone;
+            }
+            for (int y = 16; y <= 22; y++)
+            {
+                int halfWidth = y < 19 ? 3 : 23 - y;
+                for (int x = 8 - halfWidth; x <= 8 + halfWidth; x++)
+                {
+                    pixels[y * width + x] = flame;
+                }
+            }
+            checkpointTexture.SetPixels32(pixels);
+            checkpointTexture.Apply();
+            checkpointSprite = Sprite.Create(checkpointTexture, new Rect(0, 0, width, height),
+                new Vector2(0.5f, 0f), 16f);
+            GameObject marker = new GameObject("Checkpoint - Boss");
+            marker.transform.SetParent(this.transform, false);
+            marker.transform.position = new Vector3(CheckpointPosition.x, 23.34f, 0f);
+            checkpointRenderer = marker.AddComponent<SpriteRenderer>();
+            checkpointRenderer.sprite = checkpointSprite;
+            checkpointRenderer.sortingLayerName = "Player";
+            checkpointRenderer.sortingOrder = 1;
+            checkpointRenderer.color = new Color(0.55f, 0.55f, 0.6f, 1f);
+        }
+
+        private void UpdateCheckpoint()
+        {
+            if (checkpointActivated || player == null) return;
+            Vector2 offset = player.Position - CheckpointPosition;
+            if (Mathf.Abs(offset.x) <= 1.5f && Mathf.Abs(offset.y) <= 1.5f)
+            {
+                checkpointActivated = true;
+                checkpointRenderer.color = Color.white;
             }
         }
 
         private void EnterBossBattle()
         {
+            StopSpinSkill();
             originalBounds = level.Bounds;
             originalStart = level.StartPosition;
             bossScene = SceneManager.CreateScene("BossArena");
@@ -190,6 +337,7 @@ namespace Myd.Platform
 
         private void LeaveBossBattle()
         {
+            StopSpinSkill();
             bossDefeated = true;
             inBossBattle = false;
             SceneManager.SetActiveScene(originalScene);
@@ -201,7 +349,7 @@ namespace Myd.Platform
             ResetCombo();
             currentHealth = MaxHealth;
             hitInvulnerabilityTimer = 1f;
-            player.Reload(level.Bounds, level.StartPosition);
+            player.Reload(level.Bounds, checkpointActivated ? CheckpointPosition : level.StartPosition);
             gameCamera.SetCameraPosition(player.GetCameraPosition());
         }
 
@@ -214,24 +362,19 @@ namespace Myd.Platform
                 if (comboWindowTimer <= 0f) comboStep = 0;
             }
 
-            if (Input.GetKeyDown(KeyCode.Alpha1) || Input.GetKeyDown(KeyCode.Keypad1))
-            {
-                selectedWeapon = 1;
-            }
-            else if (Input.GetKeyDown(KeyCode.Alpha2) || Input.GetKeyDown(KeyCode.Keypad2))
-            {
-                selectedWeapon = 2;
-                ResetCombo();
-            }
-
             if (selectedWeapon != 1 || !Input.GetMouseButtonDown(0) || comboRecoveryTimer > 0f || !player.CanAttack)
             {
                 return;
             }
 
+            RequestKnifeSwing();
+        }
+
+        private void RequestKnifeSwing()
+        {
             if (knifeSwingTimer > 0f)
             {
-                if (swingStep < 3) swingQueued = true;
+                bufferedSwings = Mathf.Min(bufferedSwings + 1, 3 - swingStep);
                 return;
             }
             StartKnifeSwing();
@@ -239,14 +382,14 @@ namespace Myd.Platform
 
         private void StartKnifeSwing()
         {
+            hurtAnimationRemaining = 0f;
             comboStep = comboStep % 3 + 1;
             swingStep = comboStep;
             swingFacing = player.Facing;
             heavyAdvanceDistance = player.OnGround ? GroundHeavyAdvance : AirHeavyAdvance;
-            swingDuration = swingStep == 3 ? 0.38f : 0.2f;
+            swingDuration = swingStep == 3 ? 0.38f : swingStep == 2 ? 0.24f : 0.34f;
             knifeSwingTimer = swingDuration;
             swingHitApplied = false;
-            swingQueued = false;
             swingClashed = false;
             ShowKnifeSwing();
         }
@@ -258,7 +401,7 @@ namespace Myd.Platform
             if (progress < 0.15f || progress > 0.85f) return false;
 
             Vector2 playerRoot = player.Position + new Vector2(swingFacing * 0.4f, -0.25f);
-            float angle = swingStep == 3 ? Mathf.Lerp(100f, -70f, progress) : Mathf.Lerp(50f, -45f, progress);
+            float angle = KnifeSweepAngle(progress);
             float worldAngle = swingFacing > 0 ? angle : 180f - angle;
             Quaternion rotation = Quaternion.Euler(0f, 0f, worldAngle - 45f);
             float scale = swingStep == 3 ? 3.1f : 2.2f;
@@ -330,8 +473,13 @@ namespace Myd.Platform
                 if (toTarget.sqrMagnitude <= reach * reach &&
                     (toTarget.sqrMagnitude < 0.0001f || Vector2.Dot(toTarget.normalized, facingDirection) >= minimumDot))
                 {
+                    int healthBefore = enemy.CurrentHealth;
                     enemy.TakeDamage(damage, player.Position);
-                    hitEnemy = true;
+                    if (enemy.CurrentHealth < healthBefore)
+                    {
+                        hitEnemy = true;
+                        if (forestMode) ShowBladeImpact(targetPoint, swingFacing, swingStep == 3);
+                    }
                 }
             }
             if (inBossBattle && arenaBoss != null && !arenaBoss.Defeated)
@@ -356,7 +504,7 @@ namespace Myd.Platform
         {
             comboStep = 0;
             swingStep = 0;
-            swingQueued = false;
+            bufferedSwings = 0;
             knifeSwingTimer = 0f;
             comboWindowTimer = 0f;
             if (knifeRenderer != null) knifeRenderer.enabled = false;
@@ -396,8 +544,15 @@ namespace Myd.Platform
                     this.weaponAudioSource = this.gameObject.AddComponent<AudioSource>();
                     this.weaponAudioSource.playOnAwake = false;
                 }
-                this.weaponAudioSource.PlayOneShot(this.slashSound);
+                this.weaponAudioSource.volume = effectsVolume;
+                this.weaponAudioSource.PlayOneShot(this.slashSound, 3.25f);
             }
+        }
+
+        private float KnifeSweepAngle(float progress)
+        {
+            if (swingStep == 3) return Mathf.Lerp(100f, -70f, progress);
+            return Mathf.Lerp(50f, -45f, swingStep == 2 ? 1f - progress : progress);
         }
 
         private void UpdateWeaponVisuals(float deltaTime)
@@ -416,7 +571,7 @@ namespace Myd.Platform
                 float to = Mathf.Clamp01((progress - 0.15f) / 0.55f);
                 player.MoveForAttack(swingFacing * heavyAdvanceDistance * (to - from));
             }
-            if (!swingHitApplied && progress >= 0.35f)
+            if (!swingHitApplied && progress >= (HasDrawnAttack ? 4f / AttackCount : 0.35f))
             {
                 swingHitApplied = true;
                 ApplyKnifeHit();
@@ -427,12 +582,10 @@ namespace Myd.Platform
             Vector2 weaponRoot = player.Position + new Vector2(facing * 0.4f, -0.25f);
             if (this.knifeRenderer != null)
             {
-                this.knifeRenderer.enabled = this.knifeSwingTimer > 0f;
-                if (this.knifeSwingTimer > 0f)
+                this.knifeRenderer.enabled = this.knifeSwingTimer > 0f && !HasDrawnAttack;
+                if (this.knifeRenderer.enabled)
                 {
-                    float sweepAngle = swingStep == 3
-                        ? Mathf.Lerp(100f, -70f, progress)
-                        : Mathf.Lerp(50f, -45f, progress);
+                    float sweepAngle = KnifeSweepAngle(progress);
                     float worldAngle = facing > 0 ? sweepAngle : 180f - sweepAngle;
                     this.knifeRenderer.flipX = false;
                     // Keep the hilt at the hand and rotate the blade around that pivot.
@@ -450,10 +603,11 @@ namespace Myd.Platform
                 {
                     comboStep = 0;
                     comboRecoveryTimer = ComboRecovery;
-                    swingQueued = false;
+                    bufferedSwings = 0;
                 }
-                else if (swingQueued && selectedWeapon == 1)
+                else if (bufferedSwings > 0 && selectedWeapon == 1)
                 {
+                    bufferedSwings--;
                     StartKnifeSwing();
                 }
                 else
@@ -471,8 +625,15 @@ namespace Myd.Platform
                 return;
             }
 
+            StopSpinSkill();
             currentHealth = Mathf.Max(currentHealth - 1, 0);
+            PlayForestSfx(hurtClip, .82f);
             hitInvulnerabilityTimer = HitInvulnerabilityTime;
+            if (forestMode && heroMotion[HurtFrames[0]] != null)
+            {
+                hurtAnimationRemaining = HurtFrames.Length * MotionFrameTime;
+                player.SetForestAnimationFrame(heroMotion[HurtFrames[0]]);
+            }
             ResetCombo();
             comboRecoveryTimer = 0f;
             if (currentHealth == 0)
@@ -487,26 +648,30 @@ namespace Myd.Platform
         {
             yield return new WaitForSecondsRealtime(1.25f);
 
-            currentHealth = MaxHealth;
-            hitInvulnerabilityTimer = HitInvulnerabilityTime;
-            foreach (EnemyBlock enemy in enemies)
-            {
-                if (!inBossBattle && enemy != null)
-                {
-                    enemy.ResetForRestart();
-                }
-            }
-            if (inBossBattle && arenaBoss != null) arenaBoss.Reset();
-            player.Reload(level.Bounds, level.StartPosition);
-            this.gameState = EGameState.Play;
+            skipIntroOnNextLoad = true;
+            if (guardianArena) CarryGuardianLoadout(MaxHealth, false);
+            else SaveExpeditionAtLantern();
+            SceneManager.LoadScene(guardianArena ? GuardianArenaScene : LessonScenes[Mathf.Min(respawnRoom, LessonScenes.Length - 1)]);
         }
 
         private void OnGUI()
         {
-            if (!inBossBattle && !bossDefeated && gameState == EGameState.Play &&
-                player != null && player.Position.x < level.StartPosition.x - 3f)
+            if (DrawForestEntry()) return;
+            if (guardianSceneFade > 0f)
             {
-                GUI.Label(new Rect(18f, Screen.height - 48f, 230f, 28f), "<-- BOSS");
+                GUI.depth = -20;
+                IntroFill(new Rect(0,0,Screen.width,Screen.height), new Color(.024f,.045f,.052f,guardianSceneFade));
+                return;
+            }
+            if (gameState == EGameState.Pause)
+            {
+                DrawPauseMenu();
+                return;
+            }
+            if (!forestMode && !inBossBattle && !bossDefeated && gameState == EGameState.Play &&
+                player != null && player.Position.x > CheckpointPosition.x - 3f && player.Position.y > 22f)
+            {
+                GUI.Label(new Rect(18f, Screen.height - 48f, 230f, 28f), "BOSS -->");
             }
             if (inBossBattle && arenaBoss != null)
             {
@@ -524,35 +689,14 @@ namespace Myd.Platform
                     arenaBoss.Defeated ? "VICTORY" : "THE VIOLET WARDEN");
                 GUI.color = oldColor;
             }
-            if (heartTexture != null)
-            {
-                Color originalColor = GUI.color;
-                for (int i = 0; i < MaxHealth; i++)
-                {
-                    GUI.color = i < currentHealth
-                        ? new Color(1f, 0.2f, 0.25f, 1f)
-                        : new Color(0.28f, 0.28f, 0.32f, 0.85f);
-                    GUI.DrawTexture(new Rect(18f + i * 42f, 18f, 34f, 30f), heartTexture, ScaleMode.ScaleToFit, true);
-                }
-                GUI.color = originalColor;
-            }
-
-            DrawWeaponSlots();
+            DrawForestInterface();
 
             if (this.gameState == EGameState.Fail)
             {
-                if (restartMessageStyle == null)
-                {
-                    restartMessageStyle = new GUIStyle(GUI.skin.label)
-                    {
-                        alignment = TextAnchor.MiddleCenter,
-                        fontSize = 36,
-                        fontStyle = FontStyle.Bold
-                    };
-                    restartMessageStyle.normal.textColor = Color.white;
-                }
-
-                GUI.Label(new Rect(0f, 0f, Screen.width, Screen.height), "GAME OVER\n重新开始…", restartMessageStyle);
+                float unit = Mathf.Min(Screen.width / 800f, Screen.height / 480f);
+                var card = new Rect((Screen.width - 300*unit)*.5f, (Screen.height - 76*unit)*.5f, 300*unit, 76*unit);
+                JournalPanel(card);
+                IntroText(card, "灯火将引你归来", 25*unit, Parchment, TextAnchor.MiddleCenter, FontStyle.Bold);
             }
         }
 
@@ -634,6 +778,15 @@ namespace Myd.Platform
 
         private void OnDestroy()
         {
+            RestorePauseTimeScale();
+            SaveAudioSettings();
+            DisposeForest();
+            DisposeUltimateEffects();
+            if (spinSwordRenderer != null) Destroy(spinSwordRenderer.gameObject);
+            if (spinSwordSprite != null) Destroy(spinSwordSprite);
+            if (spinSwordTexture != null) Destroy(spinSwordTexture);
+            if (checkpointSprite != null) Destroy(checkpointSprite);
+            if (checkpointTexture != null) Destroy(checkpointTexture);
             if (heartTexture != null)
             {
                 Destroy(heartTexture);

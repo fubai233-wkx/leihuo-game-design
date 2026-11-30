@@ -37,14 +37,13 @@ namespace Myd.Platform
         public override EActionState Update(float deltaTime)
         {
             //Climb
-            if (GameInput.Grab.Checked() && !ctx.Ducking)
+            if (!ctx.RidingVine && GameInput.Grab.Checked())
             {
                 //Climbing
                 if (ctx.Speed.y <= 0 && Math.Sign(ctx.Speed.x) != -(int)ctx.Facing)
                 {
                     if (ctx.ClimbCheck((int)ctx.Facing))
                     {
-                        ctx.Ducking = false;
                         return EActionState.Climb;
                     }
                 }
@@ -56,47 +55,18 @@ namespace Myd.Platform
                 return this.ctx.Dash();
             }
 
-            //Ducking
-            if (ctx.Ducking)
+            float runMultiplier = ctx.OnGround ? 1 : Constants.AirMult;
+            //计算水平速度
+            float maxRun = (ctx.Holding == null ? Constants.MaxRun : Constants.HoldingMaxRun) * ctx.SpinMoveMultiplier;
+            if (Math.Abs(ctx.Speed.x) > maxRun && Math.Sign(ctx.Speed.x) == this.ctx.MoveX)
             {
-                if (ctx.OnGround && ctx.MoveY != -1)
-                {
-                    if (ctx.CanUnDuck)
-                    {
-                        ctx.Ducking = false;
-                    }
-                    else if (ctx.Speed.x == 0)
-                    {
-                        //根据角落位置，进行挤出操作
-                    }
-                }
-            }
-            else if (ctx.OnGround && ctx.MoveY == -1 && ctx.Speed.y <= 0)
-            {
-                ctx.Ducking = true;
-                ctx.PlayDuck(true);
-            }
-
-            //水平面上移动,计算阻力
-            if (ctx.Ducking && ctx.OnGround)
-            {
-                ctx.Speed.x = Mathf.MoveTowards(ctx.Speed.x, 0, Constants.DuckFriction * deltaTime);
+                //同方向加速
+                ctx.Speed.x = Mathf.MoveTowards(ctx.Speed.x, maxRun * this.ctx.MoveX, Constants.RunReduce * runMultiplier * deltaTime);
             }
             else
             {
-                float mult = ctx.OnGround ? 1 : Constants.AirMult;
-                //计算水平速度
-                float max = ctx.Holding == null ? Constants.MaxRun : Constants.HoldingMaxRun;
-                if (Math.Abs(ctx.Speed.x) > max && Math.Sign(ctx.Speed.x) == this.ctx.MoveX)
-                {
-                    //同方向加速
-                    ctx.Speed.x = Mathf.MoveTowards(ctx.Speed.x, max * this.ctx.MoveX, Constants.RunReduce * mult * Time.deltaTime);
-                }
-                else
-                {
-                    //反方向减速
-                    ctx.Speed.x = Mathf.MoveTowards(ctx.Speed.x, max * this.ctx.MoveX, Constants.RunAccel * mult * Time.deltaTime);
-                }
+                //反方向减速
+                ctx.Speed.x = Mathf.MoveTowards(ctx.Speed.x, maxRun * this.ctx.MoveX, Constants.RunAccel * runMultiplier * deltaTime);
             }
             //计算竖直速度
             {
@@ -125,9 +95,8 @@ namespace Myd.Platform
                     if ((ctx.MoveX == (int)ctx.Facing || (ctx.MoveX == 0 && GameInput.Grab.Checked())) && ctx.MoveY != -1)
                     {
                         //判断是否向下做Wall滑行
-                        if (ctx.Speed.y <= 0 && ctx.WallSlideTimer > 0 && ctx.ClimbBoundsCheck((int)ctx.Facing) && ctx.CollideCheck(ctx.Position, Vector2.right * (int)ctx.Facing) && ctx.CanUnDuck)
+                        if (ctx.Speed.y <= 0 && ctx.WallSlideTimer > 0 && ctx.ClimbBoundsCheck((int)ctx.Facing) && ctx.CollideCheck(ctx.Position, Vector2.right * (int)ctx.Facing))
                         {
-                            ctx.Ducking = false;
                             ctx.WallSlideDir = (int)ctx.Facing;
                         }
 
@@ -170,7 +139,7 @@ namespace Myd.Platform
                 {
                     this.ctx.Jump();
                 }
-                else if (ctx.CanUnDuck)
+                else
                 {
                     //如果右侧有墙
                     if (ctx.WallJumpCheck(1))

@@ -27,7 +27,8 @@ namespace Myd.Platform
         private Vector2 shotDirection;
         private Vector2 projectilePosition;
         private float projectileTravel;
-        private float shotDistance;
+        // Acquisition range controls when to shoot. A launched arrow has its own travel budget.
+        private float ProjectileMaxDistance => Mathf.Max(this.rangedSight * 1.75f, this.rangedSight + 6f);
         private float acquisitionTimer;
         private Vector2 previousPlayerPosition;
         private Vector2 estimatedPlayerVelocity;
@@ -67,6 +68,7 @@ namespace Myd.Platform
         private Texture2D spriteTexture;
         private Sprite enemySprite;
         private int groundMask;
+        private int floorMask;
         [SerializeField, Min(1)] private int meleeMaxHealth = 60;
         [SerializeField, Min(1)] private int rangedMaxHealth = 20;
         private int MaxHealth => this.ranged ? this.rangedMaxHealth : this.meleeMaxHealth;
@@ -77,22 +79,112 @@ namespace Myd.Platform
         private bool isDead;
         private GameObject healthBarRoot;
         private SpriteRenderer healthBarFill;
+        private int forestKind;
+        private int forestPhase;
+        private float forestTimer;
+        private int forestDirection;
+        private float forestBaseY;
         private Sprite healthBarSprite;
         private Texture2D healthBarTexture;
 
         public bool IsAlive => !this.isDead;
+        public int ForestKind => forestKind;
+        public float IncomingSide(float playerX) => ranged ? -shotDirection.x : transform.position.x - playerX;
+        private bool guardRaised;
+        private int guardFacing;
+        private SpriteRenderer guardPlate;
+        private Sprite[] creatureFrames;
+        private float creatureClock;
+        public void SetCreatureFrames(Sprite[] frames)
+        {
+            creatureFrames = frames;
+            healthBarRoot.transform.localPosition = Vector3.up * (forestKind == 4 ? 1.08f : .83f);
+        }
+
+        private void AnimateCreature(float dt, float playerX)
+        {
+            creatureClock += dt;
+            bool lockedFacing = actionState == ActionState.Windup || actionState == ActionState.Attack;
+            int facing = forestKind == 1 && forestPhase != 0 ? forestDirection :
+                guardRaised ? guardFacing : lockedFacing ? attackDirection : playerX < transform.position.x ? -1 : 1;
+            spriteRenderer.flipX = facing > 0;
+            float rate = forestKind == 1 && forestPhase == 2 ? 19f : 7f;
+            int cycle = forestKind == 4 ? 5 : creatureFrames.Length;
+            int frame = Mathf.FloorToInt(creatureClock * rate) % cycle;
+            if (forestKind == 4 && rangedState == RangedState.Aiming)
+                frame = 5 + Mathf.Clamp(Mathf.FloorToInt((1f - rangedTimer / aimDuration) * 3f), 0, 2);
+            else if (forestKind == 4 && rangedState == RangedState.Flying && projectileTravel < 1.8f)
+                frame = 8;
+            spriteRenderer.sprite = creatureFrames[frame];
+        }
+
         public bool IsRanged => this.ranged;
+        public bool InterruptForestCharge()
+        {
+            if (forestKind != 1 || forestPhase != 1 || isDead) return false;
+            forestPhase = 3;
+            forestTimer = .9f;
+            return true;
+        }
+
+        public bool BreakForestGuard()
+        {
+            if (!guardRaised || isDead) return false;
+            guardRaised = false;
+            guardPlate.enabled = false;
+            forestTimer = 1.6f;
+            return true;
+        }
+
+        public int HealthLimit => MaxHealth;
         public int CurrentHealth => this.currentHealth;
 
-        public Bounds Bounds => this.spriteRenderer != null
+        public Bounds Bounds => creatureFrames != null ? new Bounds(transform.position, new Vector3(1f, 1f, 1f)) : this.spriteRenderer != null
             ? this.spriteRenderer.bounds
             : new Bounds(this.transform.position, Vector3.zero);
+
+        public void ConfigureForest(int kind, int health, Color color)
+        {
+            this.forestKind = kind;
+            if (kind == 4)
+            {
+                ranged = true;
+                rangedMaxHealth = health;
+                CreateRangedVisuals();
+                projectileRenderer.sprite = Resources.Load<Sprite>("ForestDemo/Expedition/MarkEye");
+            }
+            if (kind == 5)
+            {
+                var plate = new GameObject("Bark shield");
+                plate.transform.SetParent(transform, false);
+                plate.transform.localScale = new Vector3(.52f, .65f, 1);
+                guardPlate = plate.AddComponent<SpriteRenderer>();
+                guardPlate.sprite = Resources.Load<Sprite>("ForestDemo/Expedition/BarkShield");
+                guardPlate.sortingLayerName = "Player";
+                guardPlate.sortingOrder = 9;
+                guardPlate.color = Color.white;
+                guardPlate.enabled = false;
+            }
+            if (kind == 3) this.healthBarRoot.transform.localPosition = Vector3.up * (Bounds.extents.y + .24f);
+            this.forestBaseY = this.transform.position.y;
+            this.meleeMaxHealth = health;
+            this.currentHealth = health;
+            this.originalColor = color;
+            this.spriteRenderer.color = color;
+            this.detectionRange = kind == 3 ? 9f : 7f;
+            this.chaseSpeed = kind == 3 ? 2.6f : 2f;
+            this.windupTime = kind == 3 ? 0.55f : 0.4f;
+            this.attackRange = kind == 3 ? 2.1f : 1.35f;
+            if (this.weaponRenderer != null) this.weaponRenderer.enabled = false;
+            UpdateHealthBar();
+        }
 
         private void Awake()
         {
             this.spriteRenderer = GetComponent<SpriteRenderer>();
             this.originalSprite = this.spriteRenderer.sprite;
             this.groundMask = LayerMask.GetMask("Ground");
+            this.floorMask = LayerMask.GetMask("Ground", "OneWayGround");
             this.startPosition = this.transform.position;
             this.originalScale = this.transform.localScale;
             this.originalRotation = this.transform.localRotation;
@@ -108,12 +200,38 @@ namespace Myd.Platform
             if (this.isDead)
             {
                 this.deathTimer -= deltaTime;
+                if (creatureFrames != null)
+                {
+                    float t = Mathf.Clamp01(this.deathTimer / DeathDisplayTime);
+                    this.spriteRenderer.color = new Color(.86f, 1f, .78f, t);
+                    this.transform.localScale = this.originalScale * Mathf.Lerp(.62f, 1f, t);
+                }
                 if (this.deathTimer <= 0f)
                 {
                     this.gameObject.SetActive(false);
                 }
                 return false;
             }
+
+            if (creatureFrames != null) AnimateCreature(deltaTime, playerPosition.x);
+            if (forestKind == 5 && actionState == ActionState.Moving)
+            {
+                forestTimer -= deltaTime;
+                if (forestTimer <= 0 && Mathf.Abs(playerPosition.x-transform.position.x) < 8f)
+                {
+                    guardRaised = !guardRaised;
+                    guardFacing = playerPosition.x < transform.position.x ? -1 : 1;
+                    guardPlate.transform.localPosition = new Vector3(guardFacing*.55f,0,0);
+                    guardPlate.transform.localRotation = Quaternion.identity;
+                    guardPlate.transform.localScale = new Vector3(.52f, .65f, 1f);
+                    guardPlate.flipX = guardFacing > 0;
+                    guardPlate.enabled = guardRaised;
+                    forestTimer = guardRaised ? 1.1f : 1.6f;
+                }
+                if (guardRaised) return false;
+            }
+            if ((this.forestKind == 1 || this.forestKind == 2) && this.actionState != ActionState.Stagger)
+                return TickForestCreature(deltaTime, playerPosition);
 
             if (this.ranged)
             {
@@ -149,6 +267,7 @@ namespace Myd.Platform
                     {
                         this.actionState = ActionState.Attack;
                         this.actionTimer = AttackTime;
+                        if (Game.Instance != null) Game.Instance.PlayEnemyAttackSfx(transform.position);
                         this.transform.localScale = Vector3.Scale(this.originalScale, new Vector3(1.25f, 0.9f, 1f));
                         this.spriteRenderer.color = Color.white;
                         UpdateWeapon(60f, true);
@@ -170,6 +289,7 @@ namespace Myd.Platform
                 {
                     if (this.weaponRenderer != null) this.weaponRenderer.enabled = false;
                     if (this.attackArc != null) this.attackArc.enabled = false;
+            if (forestKind == 5 && guardPlate != null) { guardPlate.enabled = guardRaised; guardPlate.transform.localScale = new Vector3(.52f, .65f, 1f); }
                     this.transform.localScale = this.originalScale;
                     this.spriteRenderer.color = this.originalColor;
                     this.actionState = this.actionState == ActionState.Attack ? ActionState.Recovery : ActionState.Moving;
@@ -220,7 +340,7 @@ namespace Myd.Platform
         {
             root = Vector2.zero;
             tip = Vector2.zero;
-            if (this.ranged || this.isDead || !this.isActiveAndEnabled ||
+            if (forestKind == 5 || this.ranged || this.isDead || !this.isActiveAndEnabled ||
                 this.actionState != ActionState.Attack || this.weaponRenderer == null || !this.weaponRenderer.enabled)
             {
                 return false;
@@ -240,6 +360,7 @@ namespace Myd.Platform
             this.spriteRenderer.color = this.originalColor;
             if (this.weaponRenderer != null) this.weaponRenderer.enabled = false;
             if (this.attackArc != null) this.attackArc.enabled = false;
+            if (forestKind == 5 && guardPlate != null) { guardPlate.enabled = guardRaised; guardPlate.transform.localScale = new Vector3(.52f, .65f, 1f); }
         }
 
         private void EnterStagger(float duration, Vector2 attackerPosition)
@@ -254,6 +375,7 @@ namespace Myd.Platform
             this.spriteRenderer.color = Color.white;
             if (this.weaponRenderer != null) this.weaponRenderer.enabled = false;
             if (this.attackArc != null) this.attackArc.enabled = false;
+            if (forestKind == 5 && guardPlate != null) { guardPlate.enabled = guardRaised; guardPlate.transform.localScale = new Vector3(.52f, .65f, 1f); }
         }
 
         private void CreateRangedVisuals()
@@ -322,8 +444,8 @@ namespace Myd.Platform
 
             if (this.rangedState == RangedState.Idle)
             {
-                // The target must stay inside the inner range briefly before aiming.
-                if (clearSight && distanceToPlayer <= this.rangedSight * 0.9f)
+                // Quick passes through the acquisition range don't trigger a shot.
+                if (clearSight && distanceToPlayer <= this.rangedSight && (forestKind != 4 || Mathf.Abs(toPlayer.y) < 3.2f))
                 {
                     this.acquisitionTimer += deltaTime;
                     if (this.acquisitionTimer >= this.targetAcquisitionTime)
@@ -331,6 +453,7 @@ namespace Myd.Platform
                         this.rangedState = RangedState.Aiming;
                         this.rangedTimer = this.aimDuration;
                         this.acquisitionTimer = 0f;
+                        if (Game.Instance != null) Game.Instance.PlayArcherDrawSfx(origin);
                     }
                 }
                 else
@@ -360,8 +483,8 @@ namespace Myd.Platform
                 this.shotDirection = aim.normalized;
                 RaycastHit2D wall = Physics2D.CircleCast(origin, this.projectileRadius,
                     this.shotDirection, this.rangedSight * 1.1f, this.groundMask);
-                this.shotDistance = wall ? wall.distance : this.rangedSight * 1.1f;
-                DrawSight(this.shotOrigin, this.shotOrigin + this.shotDirection * this.shotDistance);
+                float guideDistance = wall ? wall.distance : this.rangedSight * 1.1f;
+                DrawSight(this.shotOrigin, this.shotOrigin + this.shotDirection * guideDistance);
                 this.rangedTimer -= deltaTime;
                 if (this.rangedTimer <= 0f)
                 {
@@ -370,13 +493,19 @@ namespace Myd.Platform
                     this.projectileTravel = 0f;
                     this.projectileRenderer.transform.localScale = Vector3.one * (this.projectileRadius * 2f);
                     this.projectileRenderer.transform.position = this.projectilePosition;
+                    if (forestKind == 4)
+                    {
+                        this.projectileRenderer.transform.localScale *= 1.6f;
+                        this.projectileRenderer.transform.rotation = Quaternion.Euler(0f, 0f, Mathf.Atan2(shotDirection.y, shotDirection.x) * Mathf.Rad2Deg - 32f);
+                    }
                     this.projectileRenderer.enabled = true;
+                    if (Game.Instance != null) Game.Instance.PlayArcherReleaseSfx(this.shotOrigin);
                 }
             }
             else if (this.rangedState == RangedState.Flying)
             {
                 float distance = Mathf.Min(this.projectileSpeed * deltaTime,
-                    this.shotDistance - this.projectileTravel);
+                    ProjectileMaxDistance - this.projectileTravel);
                 Vector2 next = this.projectilePosition + this.shotDirection * distance;
                 Bounds playerBounds = new Bounds(playerPosition + Vector2.down * 0.25f,
                     new Vector3(0.8f + this.projectileRadius * 2f, 1.1f + this.projectileRadius * 2f, 1f));
@@ -391,7 +520,7 @@ namespace Myd.Platform
                 this.projectilePosition = next;
                 this.projectileTravel += distance;
                 this.projectileRenderer.transform.position = next;
-                if (hitPlayer || wall || this.projectileTravel >= this.shotDistance - 0.001f)
+                if (hitPlayer || wall || this.projectileTravel >= ProjectileMaxDistance - 0.001f)
                 {
                     HideShot();
                     this.rangedState = RangedState.Cooldown;
@@ -405,6 +534,23 @@ namespace Myd.Platform
                 if (this.rangedTimer <= 0f) this.rangedState = RangedState.Idle;
             }
             return false;
+        }
+
+        public void ClearProjectileInSpin(Vector2 center, float radius, float deltaTime)
+        {
+            if (this.rangedState != RangedState.Flying) return;
+            float distance = Mathf.Max(0f, Mathf.Min(this.projectileSpeed * deltaTime,
+                ProjectileMaxDistance - this.projectileTravel));
+            RaycastHit2D wall = Physics2D.CircleCast(this.projectilePosition, this.projectileRadius,
+                this.shotDirection, distance, this.groundMask);
+            if (wall) distance = Mathf.Min(distance, wall.distance);
+            float along = Mathf.Clamp(Vector2.Dot(center - this.projectilePosition, this.shotDirection), 0f, distance);
+            Vector2 closest = this.projectilePosition + this.shotDirection * along;
+            float reach = radius + this.projectileRadius;
+            if ((closest - center).sqrMagnitude > reach * reach) return;
+            HideShot();
+            this.rangedState = RangedState.Cooldown;
+            this.rangedTimer = this.shotCooldown;
         }
 
         private void DrawSight(Vector2 start, Vector2 end)
@@ -460,6 +606,19 @@ namespace Myd.Platform
 
         private void UpdateWeapon(float angle, bool showArc)
         {
+            if (forestKind == 5)
+            {
+                if (weaponRenderer != null) weaponRenderer.enabled = false;
+                if (attackArc != null) attackArc.enabled = false;
+                float progress = Mathf.Clamp01((60f - angle) / 120f);
+                float reach = showArc ? Mathf.Cos(progress * Mathf.PI * .5f) * .50f : -.12f;
+                guardPlate.enabled = true;
+                guardPlate.transform.localPosition = attackAim * (.48f + reach);
+                guardPlate.transform.localScale = showArc ? new Vector3(.85f, .85f, 1f) : new Vector3(.52f, .65f, 1f);
+                guardPlate.transform.localRotation = Quaternion.Euler(0f, 0f, attackAim.y > .5f ? -90f : 0f);
+                guardPlate.flipX = attackDirection > 0;
+                return;
+            }
             if (this.weaponRenderer != null)
             {
                 this.weaponRenderer.enabled = true;
@@ -487,6 +646,9 @@ namespace Myd.Platform
 
         public void ResetForRestart()
         {
+            this.guardRaised = false;
+            this.forestPhase = 0;
+            this.forestTimer = 0f;
             HideShot();
             this.rangedState = RangedState.Idle;
             this.rangedTimer = 0f;
@@ -509,6 +671,7 @@ namespace Myd.Platform
             this.attackAim = Vector2.zero;
             if (this.weaponRenderer != null) this.weaponRenderer.enabled = false;
             if (this.attackArc != null) this.attackArc.enabled = false;
+            if (forestKind == 5 && guardPlate != null) { guardPlate.enabled = guardRaised; guardPlate.transform.localScale = new Vector3(.52f, .65f, 1f); }
             if (this.enemySprite != null)
             {
                 Destroy(this.enemySprite);
@@ -524,19 +687,74 @@ namespace Myd.Platform
             this.gameObject.SetActive(true);
         }
 
+        private bool TickForestCreature(float deltaTime, Vector2 playerPosition)
+        {
+            if (this.forestKind == 2)
+            {
+                this.forestTimer -= deltaTime;
+                Vector3 p = this.transform.position;
+                p.y = this.forestBaseY + Mathf.Sin(Time.time * 2f) * 0.3f;
+                this.transform.position = p;
+                if (this.forestTimer <= 0f && Vector2.Distance(playerPosition, p) < 1.15f)
+                {
+                    this.forestTimer = 1.5f;
+                    return true;
+                }
+                return false;
+            }
+            this.forestTimer -= deltaTime;
+            if (this.forestPhase == 0)
+            {
+                this.spriteRenderer.color = this.originalColor;
+                if (Mathf.Abs(playerPosition.x - this.transform.position.x) < 7f &&
+                    Mathf.Abs(playerPosition.y - this.transform.position.y) < 2f && this.forestTimer <= 0f)
+                {
+                    this.forestDirection = playerPosition.x < this.transform.position.x ? -1 : 1;
+                    this.forestPhase = 1;
+                    this.forestTimer = 0.65f;
+                }
+            }
+            else if (this.forestPhase == 1)
+            {
+                this.spriteRenderer.color = Color.Lerp(this.originalColor, Color.yellow, 0.65f);
+                if (this.forestTimer <= 0f)
+                {
+                    this.forestPhase = 2;
+                    this.forestTimer = 0.35f;
+                    if (Game.Instance != null) Game.Instance.PlayEnemyAttackSfx(transform.position);
+                }
+            }
+            else if (this.forestPhase == 2)
+            {
+                float distance = 8f * deltaTime;
+                while (distance > 0f)
+                {
+                    float step = Mathf.Min(distance, 0.06f) * this.forestDirection;
+                    if (!CanPatrolTo(step)) { this.forestPhase = 3; this.forestTimer = 0.9f; break; }
+                    this.transform.position += Vector3.right * step;
+                    distance -= Mathf.Abs(step);
+                }
+                Bounds target = new Bounds(playerPosition + Vector2.down * 0.25f, new Vector3(0.8f, 1.1f, 1f));
+                if (this.Bounds.Intersects(target)) { this.forestPhase = 3; this.forestTimer = 0.9f; return true; }
+                if (this.forestTimer <= 0f) { this.forestPhase = 3; this.forestTimer = 0.9f; }
+            }
+            else if (this.forestTimer <= 0f) { this.forestPhase = 0; this.forestTimer = 0.5f; }
+            return false;
+        }
+
         private bool IsSamePlatform(Vector2 playerPosition)
         {
-            Vector2 enemyFeet = new Vector2(this.transform.position.x, this.spriteRenderer.bounds.min.y + 0.05f);
+            Vector2 enemyFeet = new Vector2(this.transform.position.x, Bounds.min.y + 0.05f);
             Vector2 playerFeet = playerPosition + Vector2.down * 0.75f;
-            RaycastHit2D enemyFloor = Physics2D.Raycast(enemyFeet, Vector2.down, 0.3f, this.groundMask);
-            RaycastHit2D playerFloor = Physics2D.Raycast(playerFeet + Vector2.up * 0.1f, Vector2.down, 0.4f, this.groundMask);
+            RaycastHit2D enemyFloor = Physics2D.Raycast(enemyFeet, Vector2.down, 0.3f, this.floorMask);
+            RaycastHit2D playerFloor = Physics2D.Raycast(playerFeet + Vector2.up * 0.1f, Vector2.down, 0.4f, this.floorMask);
             return enemyFloor && playerFloor && enemyFloor.collider == playerFloor.collider
                 && !Physics2D.Linecast(this.transform.position, playerPosition, this.groundMask);
         }
 
         private bool CanPatrolTo(float moveX)
         {
-            Bounds body = this.spriteRenderer.bounds;
+            Bounds body = Bounds;
             Vector2 direction = Vector2.right * Mathf.Sign(moveX);
             Vector2 size = new Vector2(body.size.x, Mathf.Max(body.size.y - 0.04f, 0.01f));
             if (Physics2D.BoxCast(body.center, size, 0f, direction, Mathf.Abs(moveX), this.groundMask))
@@ -547,8 +765,8 @@ namespace Myd.Platform
             // Check both ends of the feet at the next position without changing height.
             float halfFootWidth = body.extents.x * 0.8f;
             Vector2 feet = new Vector2(body.center.x + moveX, body.min.y + 0.04f);
-            return Physics2D.Raycast(feet - Vector2.right * halfFootWidth, Vector2.down, 0.17f, this.groundMask)
-                && Physics2D.Raycast(feet + Vector2.right * halfFootWidth, Vector2.down, 0.17f, this.groundMask);
+            return Physics2D.Raycast(feet - Vector2.right * halfFootWidth, Vector2.down, 0.17f, this.floorMask)
+                && Physics2D.Raycast(feet + Vector2.right * halfFootWidth, Vector2.down, 0.17f, this.floorMask);
         }
 
         public void TakeDamage(int damage, Vector2 attackerPosition)
@@ -558,9 +776,10 @@ namespace Myd.Platform
                 return;
             }
 
+            if (guardRaised && (attackerPosition.x - transform.position.x) * guardFacing > 0) return;
             this.currentHealth = Mathf.Max(this.currentHealth - damage, 0);
             UpdateHealthBar();
-            if (this.currentHealth > 0 && !this.ranged)
+            if (this.currentHealth > 0 && !this.ranged && forestKind != 3)
             {
                 EnterStagger(damage >= 20 ? HeavyStaggerTime : HitStaggerTime, attackerPosition);
             }
@@ -571,14 +790,22 @@ namespace Myd.Platform
                 this.transform.localRotation = this.originalRotation;
                 this.spriteRenderer.color = this.originalColor;
                 this.isDead = true;
+                if (Game.Instance != null) Game.Instance.PlayEnemyDeathSfx(transform.position);
                 if (this.weaponRenderer != null) this.weaponRenderer.enabled = false;
                 if (this.attackArc != null) this.attackArc.enabled = false;
+            if (forestKind == 5 && guardPlate != null) { guardPlate.enabled = guardRaised; guardPlate.transform.localScale = new Vector3(.52f, .65f, 1f); }
                 this.deathTimer = DeathDisplayTime;
                 if (this.healthBarRoot != null)
                 {
                     this.healthBarRoot.SetActive(false);
                 }
-                DrawDeadFace();
+                if (forestKind == 3) this.spriteRenderer.color = new Color(.31f,.37f,.32f);
+                else if (creatureFrames == null) DrawDeadFace();
+                else
+                {
+                    if (guardPlate != null) guardPlate.enabled = false;
+                    if (Game.Instance != null) Game.Instance.RecordPurification(this);
+                }
             }
         }
 

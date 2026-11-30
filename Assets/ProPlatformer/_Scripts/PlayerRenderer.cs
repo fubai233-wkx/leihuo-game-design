@@ -35,7 +35,8 @@ namespace Myd.Platform
 
         public void Reload()
         {
-
+            scale = currSpriteScale = Vector2.one;
+            spriteRenderer.transform.localScale = scale;
         }
 
         public void Render(float deltaTime)

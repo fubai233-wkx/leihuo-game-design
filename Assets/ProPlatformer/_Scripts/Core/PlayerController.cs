@@ -1,4 +1,4 @@
-﻿using Myd.Common;
+using Myd.Common;
 using Myd.Platform.Core;
 using System;
 using UnityEngine;
@@ -20,11 +20,58 @@ namespace Myd.Platform
         private EnemyBlock[] solidEnemies;
         private ArenaBoss solidBoss;
         private float impactStunTimer;
+        private float treeControlTimer;
+        public bool SpinSkillActive { get; set; }
+        public float SpinMoveMultiplier => this.SpinSkillActive && this.impactStunTimer <= 0f ? 1.15f : 1f;
         private const float ImpactStunDuration = 0.8f;
         private const float ImpactMoveMultiplier = 0.3f;
         private const float ImpactJumpMultiplier = 0.45f;
-        public bool CanMoveForAttack => this.impactStunTimer <= 0f && this.stateMachine.State != (int)EActionState.Dash;
-        public bool CanAttack => this.impactStunTimer <= 0f;
+        public bool CanMoveForAttack => treeControlTimer <= 0f && this.impactStunTimer <= 0f && this.stateMachine.State != (int)EActionState.Dash;
+        public bool CanAttack => treeControlTimer <= 0f && this.impactStunTimer <= 0f;
+        public bool IsWallClimbing => stateMachine.State == (int)EActionState.Climb;
+        private float? vineCenter;
+        private Vector2 vineLimits;
+        private const float VineClimbSpeed = 4f;
+        private const float VineCenteringSpeed = 9f;
+
+        public void SetVineReach(float? center, Vector2 limits)
+        {
+            vineCenter = center;
+            vineLimits = limits;
+        }
+        public bool RidingVine { get; private set; }
+        private bool vineRegrabBlocked;
+        private int queuedVineDirection;
+        private float vineInputBuffer;
+        public bool MovingOnClimbSurface { get; private set; }
+        public bool IsDashing => this.stateMachine.State == (int)EActionState.Dash;
+        public bool DashCompletedNormally { get; set; }
+        public int DashFacing { get; set; }
+
+        public void ForestRise(float speed)
+        {
+            if (this.stateMachine.State == (int)EActionState.Dash || this.stateMachine.State == (int)EActionState.Climb)
+                this.stateMachine.State = (int)EActionState.Normal;
+            this.varJumpTimer = 0f;
+            this.Speed.y = speed;
+        }
+
+        public void ForestSpringJump(Vector2 velocity)
+        {
+            ForestRise(velocity.y);
+            this.Speed.x = velocity.x;
+            this.Facing = velocity.x < 0f ? Facings.Left : Facings.Right;
+        }
+
+        public void ApplyTreeControl(float duration, Vector2 velocity)
+        {
+            stateMachine.State = (int)EActionState.Normal;
+            varJumpTimer = ForceMoveXTimer = wallSpeedRetentionTimer = 0f;
+            GameInput.Jump.ConsumeBuffer();
+            GameInput.Dash.ConsumeBuffer();
+            treeControlTimer = duration;
+            Speed = velocity;
+        }
 
         public void SetSolidEnemies(EnemyBlock[] enemies)
         {
@@ -133,7 +180,7 @@ namespace Myd.Platform
             this.stateMachine.State = (int)EActionState.Normal;
             this.lastDashes = this.dashes = 1;
             this.Position = startPosition;
-            this.collider = normalHitbox;
+            fallDistance = 0f;
             this.Position = FindNearestFreeSpawnPosition(this.Position);
 
             this.SpriteControl.SetSpriteScale(NORMAL_SPRITE_SCALE);
@@ -194,6 +241,56 @@ namespace Myd.Platform
 
         public void Update(float deltaTime)
         {
+            int horizontal = Math.Sign(UnityEngine.Input.GetAxisRaw("Horizontal"));
+            int vertical = ReadVineInput(deltaTime, horizontal);
+            bool dropPressed = UnityEngine.Input.GetKeyDown(KeyCode.S) || UnityEngine.Input.GetKeyDown(KeyCode.DownArrow);
+            UpdateWithMovementInput(deltaTime, horizontal, vertical, dropPressed);
+        }
+
+        private int ReadVineInput(float deltaTime, int horizontal)
+        {
+            bool up = UnityEngine.Input.GetKey(KeyCode.W) || UnityEngine.Input.GetKey(KeyCode.UpArrow);
+            bool down = UnityEngine.Input.GetKey(KeyCode.S) || UnityEngine.Input.GetKey(KeyCode.DownArrow);
+            int held = up || down ? (up ? 1 : 0) - (down ? 1 : 0) : MoveY;
+            if (!vineCenter.HasValue || horizontal != 0 || (up && down))
+            {
+                vineInputBuffer = 0f;
+                return held;
+            }
+
+            bool upPressed = UnityEngine.Input.GetKeyDown(KeyCode.W) || UnityEngine.Input.GetKeyDown(KeyCode.UpArrow);
+            bool downPressed = UnityEngine.Input.GetKeyDown(KeyCode.S) || UnityEngine.Input.GetKeyDown(KeyCode.DownArrow);
+            if (upPressed != downPressed && !vineRegrabBlocked)
+            {
+                queuedVineDirection = upPressed ? 1 : -1;
+                vineInputBuffer = .085f;
+            }
+            if (held != 0) return held;
+
+            int queued = vineInputBuffer > 0f ? queuedVineDirection : 0;
+            vineInputBuffer = Mathf.Max(0f, vineInputBuffer - deltaTime);
+            return queued;
+        }
+
+        private void UpdateWithMovementInput(float deltaTime, int horizontal, int vertical, bool dropPressed)
+        {
+            MovingOnClimbSurface = false;
+            UpdateDroppedPlatform();
+            if (treeControlTimer > 0f)
+            {
+                RidingVine = false;
+                treeControlTimer -= deltaTime;
+                wasOnGround = onGround;
+                onGround = Speed.y <= 0f && CheckGround();
+                Speed.x = Mathf.MoveTowards(Speed.x, 0f, 17f * deltaTime);
+                Speed.y = Mathf.MoveTowards(Speed.y, Constants.MaxFall, Constants.Gravity * deltaTime);
+                UpdateCollideX(Speed.x * deltaTime);
+                UpdateCollideY(Speed.y * deltaTime);
+                GameInput.Jump.ConsumeBuffer();
+                GameInput.Dash.ConsumeBuffer();
+                UpdateCamera(deltaTime);
+                return;
+            }
             //更新各个组件中变量的状态
             {
                 //Get ground
@@ -206,6 +303,8 @@ namespace Myd.Platform
                 {
                     this.onGround = false;
                 }
+
+                if (dropPressed && onGround) DropThroughOneWayFloor();
 
                 //Wall Slide
                 if (this.WallSlideDir != 0)
@@ -252,7 +351,7 @@ namespace Myd.Platform
                 else
                 {
                     //输入
-                    this.moveX = Math.Sign(UnityEngine.Input.GetAxisRaw("Horizontal"));
+                    this.moveX = horizontal;
                 }
 
                 //Facing
@@ -316,31 +415,86 @@ namespace Myd.Platform
 
             }
 
-            //状态机更新逻辑
-            bool stunned = this.impactStunTimer > 0f;
-            float previousVerticalSpeed = this.Speed.y;
-            stateMachine.Update(deltaTime);
-            if (stunned)
+            bool stunned = impactStunTimer > 0f;
+            bool jumpFromVine = RidingVine && vineCenter.HasValue && !onGround && GameInput.Jump.Pressed();
+            UpdateVineGrip(vertical, horizontal != 0, stunned);
+            if (RidingVine && !CanDash)
             {
-                this.impactStunTimer = Mathf.Max(0f, this.impactStunTimer - deltaTime);
-                this.Speed.x = Mathf.Clamp(this.Speed.x, -Constants.MaxRun * ImpactMoveMultiplier,
-                    Constants.MaxRun * ImpactMoveMultiplier);
-                if (this.Speed.y > 0f && this.Speed.y > previousVerticalSpeed + 0.01f)
-                {
-                    this.Speed.y *= ImpactJumpMultiplier;
-                    this.varJumpSpeed = this.Speed.y;
-                }
+                MoveAlongVine(vertical, deltaTime);
             }
-            //更新位置
-            UpdateCollideX(Speed.x * deltaTime);
-            UpdateCollideY(Speed.y * deltaTime);
+            else
+            {
+                float previousVerticalSpeed = Speed.y;
+                if (RidingVine)
+                {
+                    vineRegrabBlocked = true;
+                    RidingVine = false;
+                    stateMachine.State = (int)Dash();
+                }
+                else
+                {
+                    stateMachine.Update(deltaTime);
+                }
+                if (jumpFromVine && !stunned && !IsDashing && !IsWallClimbing && Speed.y <= 0f) Jump();
+
+                if (stunned)
+                {
+                    impactStunTimer = Mathf.Max(0f, impactStunTimer - deltaTime);
+                    Speed.x = Mathf.Clamp(Speed.x, -Constants.MaxRun * ImpactMoveMultiplier,
+                        Constants.MaxRun * ImpactMoveMultiplier);
+                    if (Speed.y > 0f && Speed.y > previousVerticalSpeed + .01f)
+                    {
+                        Speed.y *= ImpactJumpMultiplier;
+                        varJumpSpeed = Speed.y;
+                    }
+                }
+
+                UpdateCollideX(Speed.x * deltaTime);
+                float beforeY = Position.y;
+                UpdateCollideY(Speed.y * deltaTime);
+                if (IsWallClimbing) MovingOnClimbSurface = (Position.y - beforeY) * MoveY > .001f;
+            }
 
             UpdateHair(deltaTime);
-
             UpdateCamera(deltaTime);
         }
 
-        //处理跳跃,跳跃时候，会给跳跃前方一个额外的速度
+        private void UpdateVineGrip(int vertical, bool movingSideways, bool stunned)
+        {
+            if (movingSideways && RidingVine) Speed.y = 0f;
+            if (!vineCenter.HasValue || vertical == 0) vineRegrabBlocked = false;
+            if (!vineCenter.HasValue || movingSideways || stunned || IsDashing || vineRegrabBlocked || (vertical < 0 && onGround))
+            {
+                RidingVine = false;
+                return;
+            }
+
+            if (GameInput.Jump.Pressed())
+            {
+                vineRegrabBlocked = vertical != 0;
+                RidingVine = false;
+                return;
+            }
+
+            if (vertical != 0)
+            {
+                if (IsWallClimbing) stateMachine.State = (int)EActionState.Normal;
+                RidingVine = true;
+                varJumpTimer = 0f;
+            }
+        }
+
+        private void MoveAlongVine(int vertical, float deltaTime)
+        {
+            float centerStep = Mathf.MoveTowards(Position.x, vineCenter.Value, VineCenteringSpeed * deltaTime) - Position.x;
+            Speed = Vector2.zero;
+            UpdateCollideX(centerStep);
+            float before = Position.y;
+            float target = Mathf.Clamp(before + vertical * VineClimbSpeed * deltaTime, vineLimits.x, vineLimits.y);
+            UpdateCollideY(target - before);
+            MovingOnClimbSurface = (Position.y - before) * vertical > .001f;
+        }
+
         public void Jump()
         {
             GameInput.Jump.ConsumeBuffer();
@@ -358,7 +512,6 @@ namespace Myd.Platform
 
         //SuperJump，表示在地面上或者土狼时间内，Dash接跳跃。
         //数值方便和Jump类似，数值变大。
-        //蹲伏状态的SuperJump需要额外处理。
         //Dash->Jump->Dush
         public void SuperJump()
         {
@@ -371,12 +524,6 @@ namespace Myd.Platform
             this.Speed.x = Constants.SuperJumpH * (int)Facing;
             this.Speed.y = Constants.JumpSpeed;
             //Speed += LiftBoost;
-            if (Ducking)
-            {
-                Ducking = false;
-                this.Speed.x *= Constants.DuckSuperJumpXMult;
-                this.Speed.y *= Constants.DuckSuperJumpYMult;
-            }
 
             varJumpSpeed = Speed.y;
             //TODO 
@@ -389,7 +536,6 @@ namespace Myd.Platform
         public void WallJump(int dir)
         {
             GameInput.Jump.ConsumeBuffer();
-            Ducking = false;
             this.JumpCheck?.ResetTime();
             varJumpTimer = Constants.VarJumpTime;
             this.WallSlideTimer = Constants.WallSlideTime;
@@ -431,7 +577,6 @@ namespace Myd.Platform
         public void SuperWallJump(int dir)
         {
             GameInput.Jump.ConsumeBuffer();
-            Ducking = false;
             this.JumpCheck?.ResetTime();
             varJumpTimer = Constants.SuperWallJumpVarTime;
             this.WallSlideTimer = Constants.WallSlideTime;
@@ -520,56 +665,6 @@ namespace Myd.Platform
             this.stateMachine.State = state;
         }
 
-        public bool Ducking
-        {
-            get
-            {
-                return this.collider == this.duckHitbox || this.collider == this.duckHurtbox;
-            }
-            set
-            {
-                if (value)
-                {
-                    this.collider = this.duckHitbox;
-                    return;
-                }
-                else
-                {
-                    this.collider = this.normalHitbox;
-                }
-                PlayDuck(value);
-            }
-        }
-
-        //检测当前是否可以站立
-        public bool CanUnDuck
-        {
-            get
-            {
-                if (!Ducking)
-                    return true;
-                Rect lastCollider = this.collider;
-                this.collider = normalHitbox;
-                bool noCollide = !CollideCheck(this.Position, Vector2.zero);
-                this.collider = lastCollider;
-                return noCollide;
-            }
-        }
-
-        public bool DuckFreeAt(Vector2 at)
-        {
-            Vector2 oldP = Position;
-            Rect oldC = this.collider;
-            Position = at;
-            this.collider = duckHitbox;
-
-            bool ret = !CollideCheck(this.Position, Vector2.zero);
-
-            this.Position = oldP;
-            this.collider = oldC;
-
-            return ret;
-        }
         public bool IsFall
         {
             get

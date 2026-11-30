@@ -24,15 +24,21 @@ namespace Myd.Platform
     public struct VisualButton
     {
         private KeyCode key;
+        private KeyCode alternateKey;
         private float bufferTime;
         private bool consumed;
         private float bufferCounter;
         public VisualButton(KeyCode key) : this(key, 0) {
         }
 
-        public VisualButton(KeyCode key, float bufferTime)
+        public VisualButton(KeyCode key, float bufferTime) : this(key, KeyCode.None, bufferTime)
+        {
+        }
+
+        public VisualButton(KeyCode key, KeyCode alternateKey, float bufferTime)
         {
             this.key = key;
+            this.alternateKey = alternateKey;
             this.bufferTime = bufferTime;
             this.consumed = false;
             this.bufferCounter = 0f;
@@ -44,12 +50,15 @@ namespace Myd.Platform
 
         public bool Pressed()
         {
-            return UnityEngine.Input.GetKeyDown(key)||(!this.consumed && (this.bufferCounter > 0f));
+            return UnityEngine.Input.GetKeyDown(key) ||
+                   (alternateKey != KeyCode.None && UnityEngine.Input.GetKeyDown(alternateKey)) ||
+                   (!this.consumed && (this.bufferCounter > 0f));
         }
 
         public bool Checked()
         {
-            return UnityEngine.Input.GetKey(key);
+            return UnityEngine.Input.GetKey(key) ||
+                   (alternateKey != KeyCode.None && UnityEngine.Input.GetKey(alternateKey));
         }
 
         public void Update(float deltaTime)
@@ -57,12 +66,13 @@ namespace Myd.Platform
             this.consumed = false;
             this.bufferCounter -= deltaTime;
             bool flag = false;
-            if (UnityEngine.Input.GetKeyDown(key))
+            if (UnityEngine.Input.GetKeyDown(key) ||
+                (alternateKey != KeyCode.None && UnityEngine.Input.GetKeyDown(alternateKey)))
             {
                 this.bufferCounter = this.bufferTime;
                 flag = true;
             }
-            else if (UnityEngine.Input.GetKey(key))
+            else if (Checked())
             {
                 flag = true;
             }
@@ -76,7 +86,7 @@ namespace Myd.Platform
     public static class GameInput
     {
         public static VisualButton Jump = new VisualButton(KeyCode.Space, 0.08f);
-        public static VisualButton Dash = new VisualButton(KeyCode.K, 0.08f);
+        public static VisualButton Dash = new VisualButton(KeyCode.LeftShift, KeyCode.RightShift, 0.08f);
         public static VisualButton Grab = new VisualButton(KeyCode.J);
         public static VirtualJoystick Aim = new VirtualJoystick();
         public static Vector2 LastAim;

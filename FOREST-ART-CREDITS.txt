@@ -1,0 +1,13 @@
+Forest expedition artwork
+Luis Zuno (ansimuz), SunnyLand - Forest
+https://opengameart.org/content/sunnyland-forest
+Public-domain artwork. The download includes a separate music license. No music, code or player art from the pack is used here.
+The reliquary adapts the original chest with a weathered brass palette.
+The sower, horn-shell and mirror-wing animation sheets adapt the plant, slug and bee. Each was re-paletted and redrawn with a seed gland, horn or shield.
+
+Luis Zuno (ansimuz), SunnyLand Tall Forest Environment
+https://opengameart.org/content/sunnyland-tall-forest-environment
+CC0 1.0. https://creativecommons.org/publicdomain/zero/1.0/
+ForestCover, Mistwood, DistantOak, RuinStone and ForestFern adapt the layered scenery, rock and plant. Changes include a new palette, light shafts and composition.
+
+The new field station, wax nest, soil, compass seed, growing bough, relics, doorway and ability glyphs were drawn for this demo. The playable explorer and her animations come from the team's existing art.

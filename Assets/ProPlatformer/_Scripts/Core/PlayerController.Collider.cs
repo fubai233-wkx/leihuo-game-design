@@ -16,19 +16,69 @@ namespace Myd.Platform
         const float STEP = 0.1f;  //碰撞检测步长，对POINT检测用
         const float DEVIATION = 0.02f;  //碰撞检测误差
 
-        private readonly Rect normalHitbox = new Rect(0, -0.25f, 0.8f, 1.1f);
-        private readonly Rect duckHitbox = new Rect(0, -0.5f, 0.8f, 0.6f);
-        private readonly Rect normalHurtbox = new Rect(0f, -0.15f, 0.8f, 0.9f);
-        private readonly Rect duckHurtbox = new Rect(8f, 4f, 0.8f, 0.4f);
-
-        private Rect collider;
+        private readonly Rect collider = new Rect(0, -0.25f, 0.8f, 1.1f);
         private bool movementBlockedByEnemy;
+        private float fallDistance;
+        private const float MinLandingEffectDistance = 0.15f;
+        private BoxCollider2D[] oneWayPlatforms;
+        private BoxCollider2D droppedPlatform;
+
+        public void SetOneWayPlatforms(BoxCollider2D[] platforms) => oneWayPlatforms = platforms;
+
+        public BoxCollider2D SupportingOneWayPlatform =>
+            Speed.y <= 0f ? FindOneWayFloor(Position, DEVIATION) : null;
+
+        private BoxCollider2D FindOneWayFloor(Vector2 position, float distance)
+        {
+            if (oneWayPlatforms == null) return null;
+            Vector2 center = position + collider.position;
+            float halfWidth = collider.width * .5f - DEVIATION;
+            float feetY = center.y - collider.height * .5f;
+            float highestTop = float.NegativeInfinity;
+            BoxCollider2D floor = null;
+            foreach (var platform in oneWayPlatforms)
+            {
+                if (!platform || !platform.isActiveAndEnabled || platform == droppedPlatform) continue;
+                Bounds bounds = platform.bounds;
+                float top = bounds.max.y;
+                if (center.x + halfWidth <= bounds.min.x || center.x - halfWidth >= bounds.max.x ||
+                    top > feetY + DEVIATION || top < feetY - distance || top <= highestTop) continue;
+                floor = platform;
+                highestTop = top;
+            }
+            return floor;
+        }
+
+        private void UpdateDroppedPlatform()
+        {
+            float feetY = Position.y + collider.y - collider.height * .5f;
+            if (droppedPlatform && (!droppedPlatform.isActiveAndEnabled ||
+                feetY < droppedPlatform.bounds.max.y - DEVIATION))
+            {
+                droppedPlatform = null;
+            }
+        }
+
+        private void DropThroughOneWayFloor()
+        {
+            var floor = FindOneWayFloor(Position, DEVIATION);
+            if (!floor) return;
+            droppedPlatform = floor;
+            onGround = false;
+            Speed.y = -3f;
+        }
 
 
         public void AdjustPosition(Vector2 adjust)
         {
             UpdateCollideX(adjust.x);
             UpdateCollideY(adjust.y);
+        }
+
+        public void MoveUltimateHorizontally(float distance)
+        {
+            // Keep the dash on one line and stop at walls, without dash corner correction.
+            this.Position += Vector2.right * MoveXStepWithCollide(distance);
         }
 
         //碰撞检测
@@ -92,7 +142,7 @@ namespace Myd.Platform
         protected void UpdateCollideY(float distY)
         {
             this.movementBlockedByEnemy = false;
-            Vector2 targetPosition = this.Position;
+            float startY = this.Position.y;
             //使用校正
             float distance = distY;
             int correctTimes = 1; //默认可以迭代位置10次
@@ -110,7 +160,7 @@ namespace Myd.Platform
                 }
                 float tempDist = distance - moved;
                 correctTimes--;
-                if (!CorrectY(tempDist))
+                if ((tempDist < 0f && FindOneWayFloor(Position, DEVIATION)) || !CorrectY(tempDist))
                 {
                     this.Speed.y = 0;//未完成校正，则速度清零
                     break;
@@ -119,9 +169,15 @@ namespace Myd.Platform
             }
 
             //落地时候，进行缩放
-            if (collided && distY < 0 && !this.movementBlockedByEnemy)
+            float descent = startY - this.Position.y;
+            if (descent < 0f || (onGround && distY == 0f)) fallDistance = 0f;
+            else fallDistance += descent;
+
+            if (collided && distY < 0f)
             {
-                if (this.stateMachine.State != (int)EActionState.Climb)
+                bool landed = fallDistance >= MinLandingEffectDistance;
+                fallDistance = 0f;
+                if (landed && !this.movementBlockedByEnemy && this.stateMachine.State != (int)EActionState.Climb)
                 {
                     this.PlayLandEffect(this.SpritePosition, speedY);
                 }
@@ -167,7 +223,7 @@ namespace Myd.Platform
             {
                 return true;
             }
-            return false;
+            return FindOneWayFloor(this.Position + offset, DEVIATION) != null;
         }
 
         //根据整个关卡的边缘框进行检测,确保人物在关卡的框内.
@@ -221,6 +277,15 @@ namespace Myd.Platform
         //单步移动，参数和返回值都带方向，表示Y轴
         private float MoveYStepWithCollide(float distY)
         {
+            if (distY < 0f)
+            {
+                var floor = FindOneWayFloor(Position, -distY);
+                if (floor)
+                {
+                    float feetY = Position.y + collider.y - collider.height * .5f;
+                    distY = Mathf.Min(0f, floor.bounds.max.y - feetY);
+                }
+            }
             return MoveAxisWithOverlapCheck(distY, Vector2.up);
         }
 
@@ -252,19 +317,23 @@ namespace Myd.Platform
                 Mathf.Max(collider.size.x - DEVIATION, 0.01f),
                 Mathf.Max(collider.size.y - DEVIATION, 0.01f));
 
+            // Leave an extra skin above and below for a lateral sweep across flush platform edges.
+            Vector2 terrainSize = checkSize;
+            if (axis.x != 0f) terrainSize.y -= 2f * DEVIATION;
+
             for (int i = 0; i < steps; i++)
             {
                 float candidateMoved = moved + step;
                 Vector2 candidateCenter = this.Position + axis * candidateMoved + collider.position;
                 Vector2 currentCenter = this.Position + axis * moved + collider.position;
-                Collider2D[] overlaps = Physics2D.OverlapBoxAll(candidateCenter, checkSize, 0f, GroundMask);
+                Collider2D[] overlaps = Physics2D.OverlapBoxAll(candidateCenter, terrainSize, 0f, GroundMask);
                 bool blocked = false;
                 foreach (Collider2D ground in overlaps)
                 {
                     Bounds bounds = ground.bounds;
-                    float oldArea = OverlapArea(currentCenter, checkSize, bounds);
-                    float newArea = OverlapArea(candidateCenter, checkSize, bounds);
-                    if (oldArea <= 0f || newArea > oldArea + 0.00001f)
+                    float oldArea = OverlapArea(currentCenter, terrainSize, bounds);
+                    float newArea = OverlapArea(candidateCenter, terrainSize, bounds);
+                    if (newArea > 0f && (oldArea <= 0f || newArea > oldArea + 0.00001f))
                     {
                         blocked = true;
                         break;
@@ -328,12 +397,7 @@ namespace Myd.Platform
 
             if ((this.stateMachine.State == (int)EActionState.Dash))
             {
-                if (onGround && DuckFreeAt(Position + Vector2.right * distX))
-                {
-                    Ducking = true;
-                    return true;
-                }
-                else if (this.Speed.y == 0 && this.Speed.x!=0)
+                if (this.Speed.y == 0 && this.Speed.x!=0)
                 {
                     for (int i = 1; i <= Constants.DashCornerCorrection; i++)
                     {

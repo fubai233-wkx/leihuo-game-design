@@ -48,7 +48,7 @@ namespace Myd.Platform
         {
             ctx.ClimbNoMoveTimer -= deltaTime;
             //处理跳跃
-            if (GameInput.Jump.Pressed() && (!ctx.Ducking || ctx.CanUnDuck))
+            if (GameInput.Jump.Pressed())
             {
                 if (ctx.MoveX == -(int)ctx.Facing)
                     ctx.WallJump(-(int)ctx.Facing);

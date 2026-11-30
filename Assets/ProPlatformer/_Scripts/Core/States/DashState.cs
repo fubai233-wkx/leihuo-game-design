@@ -20,6 +20,8 @@ namespace Myd.Platform
         public override void OnBegin()
         {
             ctx.launched = false;
+            ctx.DashCompletedNormally = false;
+            ctx.DashFacing = (int)ctx.Facing;
             //顿帧
             ctx.EffectControl.Freeze(0.05f);
 
@@ -54,7 +56,7 @@ namespace Myd.Platform
             if (DashDir.y == 0)
             {
                 //Super Jump
-                if (ctx.CanUnDuck && GameInput.Jump.Pressed() && ctx.JumpCheck.AllowJump())
+                if (GameInput.Jump.Pressed() && ctx.JumpCheck.AllowJump())
                 {
                     ctx.SuperJump();
                     return EActionState.Normal;
@@ -64,7 +66,7 @@ namespace Myd.Platform
             if (DashDir.x == 0 && DashDir.y == 1)
             {
                 //向上Dash情况下，检测SuperWallJump
-                if (GameInput.Jump.Pressed() && ctx.CanUnDuck)
+                if (GameInput.Jump.Pressed())
                 {
                     if (ctx.WallJumpCheck(1))
                     {
@@ -81,7 +83,7 @@ namespace Myd.Platform
             else
             {
                 //Dash状态下执行WallJump，并切换到Normal状态
-                if (GameInput.Jump.Pressed() && ctx.CanUnDuck)
+                if (GameInput.Jump.Pressed())
                 {
                     if (ctx.WallJumpCheck(1))
                     {
@@ -103,6 +105,8 @@ namespace Myd.Platform
             yield return null;
             //
             var dir = ctx.LastAim;
+            bool recoveryDash = dir.y > .99f && ctx.DashStartedOnGround && Game.Instance != null &&
+                Game.Instance.IsMiddleBoughRecoveryDash(ctx.Position);
             var newSpeed = dir * Constants.DashSpeed;
             //惯性
             if (Math.Sign(beforeDashSpeed.x) == Math.Sign(newSpeed.x) && Math.Abs(beforeDashSpeed.x) > Math.Abs(newSpeed.x))
@@ -115,9 +119,11 @@ namespace Myd.Platform
             if (DashDir.x != 0)
                 ctx.Facing = (Facings)Math.Sign(DashDir.x);
 
+            ctx.DashFacing = (int)ctx.Facing;
             ctx.PlayDashFluxEffect(DashDir, true);
 
             ctx.PlayDashEffect(ctx.Position, dir);
+            if (Game.Instance != null) Game.Instance.PlayPlayerDashSfx();
             ctx.SpriteControl.Slash(true);
             ctx.PlayTrailEffect((int)ctx.Facing);
             ctx.DashTrailTimer = .08f;
@@ -133,7 +139,10 @@ namespace Myd.Platform
             }
             if (ctx.Speed.y > 0)
                 ctx.Speed.y *= Constants.EndDashUpMult;
+            if (recoveryDash)
+                ctx.Speed.y = Mathf.Max(ctx.Speed.y, 17f);
 
+            ctx.DashCompletedNormally = true;
             this.ctx.SetState((int)EActionState.Normal);
         }
 

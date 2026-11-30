@@ -58,9 +58,3 @@ sysinfo.txt
 # Crashlytics generated file
 crashlytics-build.properties
 
-
-# --- 补充忽略项 ---
-/[Uu]serSettings/
-.idea/
-*.pidb
-*.pdb.meta

@@ -1,4 +1,4 @@
-﻿
+
 
 using Myd.Common;
 using Myd.Platform;
@@ -19,11 +19,62 @@ namespace Myd.Platform
         private PlayerController playerController;
 
         private IGameContext gameContext;
+        private BoxCollider2D[] oneWayPlatforms;
+
+        public void SetOneWayPlatforms(BoxCollider2D[] platforms) => oneWayPlatforms = platforms;
 
         public Vector2 Position => this.playerController != null ? this.playerController.Position : Vector2.zero;
         public int Facing => this.playerController != null ? (int)this.playerController.Facing : 1;
         public bool OnGround => this.playerController != null && this.playerController.OnGround;
+        public BoxCollider2D SupportingOneWayPlatform => playerController?.SupportingOneWayPlatform;
         public bool CanAttack => this.playerController != null && this.playerController.CanAttack;
+        public bool IsDashing => this.playerController != null && this.playerController.IsDashing;
+        public bool MovingOnClimbSurface => playerController.MovingOnClimbSurface;
+        public bool DashCompletedNormally => playerController.DashCompletedNormally;
+        public int DashFacing => playerController.DashFacing;
+        public bool IsWallClimbing => playerController.IsWallClimbing;
+        public void SetVineReach(float? center, Vector2 limits) => playerController.SetVineReach(center, limits);
+        public float HorizontalSpeed => this.playerController != null ? this.playerController.Speed.x : 0f;
+
+        public void SetForestAnimationFrame(Sprite sprite, int? facing = null)
+        {
+            if (playerRenderer == null || sprite == null) return;
+            playerRenderer.spriteRenderer.sprite = sprite;
+            if (facing.HasValue)
+            {
+                Vector3 scale = playerRenderer.transform.localScale;
+                scale.x = Mathf.Abs(scale.x) * facing.Value;
+                playerRenderer.transform.localScale = scale;
+            }
+        }
+
+        public void PoseForestArrival(Sprite frame, Vector2 offset, Vector2 scale)
+        {
+            SetForestAnimationFrame(frame);
+            playerRenderer.transform.position = Position + offset;
+            playerRenderer.Scale(scale);
+            playerRenderer.Render(0f);
+        }
+
+        public void ApplyTreeControl(float duration, Vector2 velocity)
+        {
+            playerController.ApplyTreeControl(duration, velocity);
+        }
+
+        public void ForestRise(float speed)
+        {
+            if (this.playerController != null) this.playerController.ForestRise(speed);
+        }
+
+        public void ForestSpringJump(Vector2 velocity)
+        {
+            if (this.playerController != null) this.playerController.ForestSpringJump(velocity);
+        }
+
+        public void SetSpinSkillActive(bool active)
+        {
+            if (this.playerController != null) this.playerController.SpinSkillActive = active;
+        }
 
         public void StaggerFromClash()
         {
@@ -37,6 +88,15 @@ namespace Myd.Platform
                 return;
             }
             this.playerController.AdjustPosition(new Vector2(distance, 0f));
+            Render();
+        }
+
+        public void MoveForUltimate(float distance)
+        {
+            if (this.playerController == null) return;
+            this.playerController.SetSolidEnemies(null);
+            this.playerController.SetSolidBoss(null);
+            this.playerController.MoveUltimateHorizontally(distance);
             Render();
         }
 
@@ -73,15 +133,23 @@ namespace Myd.Platform
         {
             if (this.playerRenderer != null)
             {
+                this.playerRenderer.gameObject.SetActive(false);
                 Object.Destroy(this.playerRenderer.gameObject);
             }
 
-            this.playerRenderer = Object.Instantiate(Resources.Load<PlayerRenderer>("PlayerRenderer"));
+            this.playerRenderer = Object.Instantiate(Resources.Load<PlayerRenderer>("PlayerRenderer"),
+                new Vector3(startPosition.x, startPosition.y, 0f), Quaternion.identity);
             //this.playerRenderer = AssetHelper.Create<PlayerRenderer>("Assets/ProPlatformer/_Prefabs/PlayerRenderer.prefab");
             this.playerRenderer.Reload();
             //初始化
             this.playerController = new PlayerController(playerRenderer, gameContext.EffectControl);
+            this.playerController.SetOneWayPlatforms(oneWayPlatforms);
             this.playerController.Init(bounds, startPosition);
+            this.playerRenderer.transform.position = this.playerController.Position;
+            if (this.playerRenderer.hair != null)
+            {
+                this.playerRenderer.hair.Clear();
+            }
 
             PlayerParams playerParams = Resources.Load<PlayerParams>("PlayerParam");
             //PlayerParams playerParams = AssetHelper.LoadObject<PlayerParams>("Assets/ProPlatformer/PlayerParam.asset");

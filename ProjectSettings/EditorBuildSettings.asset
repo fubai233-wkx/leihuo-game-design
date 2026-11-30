@@ -6,6 +6,18 @@ EditorBuildSettings:
   serializedVersion: 2
   m_Scenes:
   - enabled: 1
-    path: Assets/Scenes/SampleScene.unity
-    guid: 2cda990e2423bbf4892e6590ba056729
+    path: Assets/ProPlatformer/Scenes/ForestDemo.unity
+    guid: 4d51a23bf87946b19cda1234fc28a199
+  - enabled: 1
+    path: Assets/ProPlatformer/Scenes/CanopyJump.unity
+    guid: a601e2b4b118436ca571be8483c5447c
+  - enabled: 1
+    path: Assets/ProPlatformer/Scenes/CanopyClimb.unity
+    guid: a18f6dd1bdb74ba3a55ccc017acd3983
+  - enabled: 1
+    path: Assets/ProPlatformer/Scenes/CanopyHunt.unity
+    guid: 8f8ae0ac18dd4bd8b422e6861e2912fe
+  - enabled: 1
+    path: Assets/ProPlatformer/Scenes/GuardianCanopy.unity
+    guid: 332fe0c9397d42769be9d30db2721262
   m_configObjects: {}

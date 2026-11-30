@@ -19,6 +19,19 @@ namespace Myd.Platform
         private Camera postCamera;
 
         private Vector2 offset;
+        public float ViewAspect => mainCamera.aspect;
+        public float FollowSize { get; private set; }
+
+        private void Awake()
+        {
+            FollowSize = mainCamera.orthographicSize;
+        }
+
+        public void SetViewSize(float size)
+        {
+            mainCamera.orthographicSize = size;
+            if (postCamera != null) postCamera.orthographicSize = size;
+        }
 
         [SerializeField]
         private float ShakeStrength = 1;

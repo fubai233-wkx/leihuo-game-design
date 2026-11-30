@@ -13,7 +13,6 @@ namespace Myd.Platform
         public float DashTrailTimer { get; set; }
 
         public static Vector2 NORMAL_SPRITE_SCALE = Vector2.one;
-        public static Vector2 DUCK_SPRITE_SCALE = new Vector2(1F, 0.75f);
 
         //public Vector2 CurrSpriteScale { get; set; } = NORMAL_SPRITE_SCALE;
 
@@ -117,35 +116,16 @@ namespace Myd.Platform
             float scaleY = Mathf.Lerp(1, 0.4f, squish);
             SpriteControl.Scale(new Vector2(scaleX, scaleY));
 
-            RaycastHit2D hit = Physics2D.BoxCast(position, collider.size * 0.8f, 0, Vector3.down, 0.5f, GroundMask);
-            Color color = Color.white;
-            if (hit && hit.collider)
-            {
-                color = hit.collider.GetComponent<Ground>().GroundColor;
-                EffectControl.LandDust(position, color);
-            }
+            Collider2D surface = FindOneWayFloor(Position, DEVIATION);
+            if (!surface)
+                surface = Physics2D.BoxCast(position, collider.size * 0.8f, 0, Vector3.down, 0.5f, GroundMask).collider;
+            if (surface && surface.TryGetComponent(out Ground ground))
+                EffectControl.LandDust(position, ground.GroundColor);
         }
 
         public void PlayDashFluxEffect(Vector2 dir, bool enable)
         {
             SpriteControl.DashFlux(dir, enable);
-        }
-
-        public void PlayDuck(bool enable)
-        {
-            if (enable)
-            {
-                SpriteControl.Scale(new Vector2(1.4f, .6f));
-                SpriteControl.SetSpriteScale(DUCK_SPRITE_SCALE);
-            }
-            else
-            {
-                if (this.OnGround && MoveY != 1)
-                {
-                    SpriteControl.Scale(new Vector2(.8f, 1.2f));
-                }
-                SpriteControl.SetSpriteScale(NORMAL_SPRITE_SCALE);
-            }
         }
 
         public Vector3 SpritePosition { get => this.SpriteControl.SpritePosition; }

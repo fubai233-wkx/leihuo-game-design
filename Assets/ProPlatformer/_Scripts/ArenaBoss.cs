@@ -11,7 +11,7 @@ namespace Myd.Platform
         public static readonly Vector2 PlayerSpawn = new Vector2(ArenaCenter - 6f, 0.62f);
         public static readonly Bounds ArenaBounds = new Bounds(
             new Vector3(ArenaCenter, 4f, 0f), new Vector3(40f, 22f, 1f));
-        public const int MaxHealth = 160;
+        public const int MaxHealth = 300;
 
         private enum Phase { Wait, Telegraph, Strike, Recovery, Defeated }
         private readonly GameObject root;

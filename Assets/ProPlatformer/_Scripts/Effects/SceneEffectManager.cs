@@ -113,6 +113,7 @@ namespace Myd.Platform
             var main = this.vfxLandDust.main;
             main.startColor = color;
             this.vfxLandDust.Play();
+            if (Game.Instance != null) Game.Instance.PlayPlayerLandSfx();
         }
 
         public void SpeedRing(Vector3 position, Vector2 dir)
